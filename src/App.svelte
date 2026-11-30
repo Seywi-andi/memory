@@ -1,4 +1,11 @@
 <script lang="ts">
+  import { isOnlineAvailable, supabase } from './lib/supabase';
+  import {
+    OnlineGame,
+    type GameEvent,
+    type OnlineState,
+  } from './lib/onlineGame';
+
   type Card = {
     id: number;
     name: string;
@@ -6,10 +13,11 @@
     matched: boolean;
   };
 
-  type GameMode = 'menu' | 'single' | 'multi';
+  type GameMode = 'menu' | 'single' | 'multi' | 'online';
   type Theme = 'dark' | 'light';
   type Difficulty = 'easy' | 'medium' | 'hard' | 'expert';
-  type MenuStep = 'mode' | 'difficulty';
+  type MenuStep = 'mode' | 'difficulty' | 'online';
+  type OnlineStep = 'choose' | 'waiting' | 'game';
   type CardStyle = 'classic' | 'dots' | 'waves' | 'stripes' | 'grid' | 'swirl';
   type EmojiStyle = 'classic' | 'bubble' | 'neon' | 'soft';
 
@@ -76,7 +84,7 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw) as SavedState;
-      if (!parsed.gameMode || !Array.isArray(parsed.cards)) return null;
+      if (!parsed.gameMode || parsed.gameMode === 'online' || !Array.isArray(parsed.cards)) return null;
       return parsed;
     } catch {
       return null;
@@ -84,7 +92,7 @@
   }
 
   function saveState() {
-    if (gameMode === 'menu' || gameOver) return;
+    if (gameMode === 'menu' || gameMode === 'online' || gameOver) return;
     const state: SavedState = {
       gameMode,
       difficulty,
@@ -147,7 +155,7 @@
   let difficulty = $state<Difficulty>(saved?.difficulty ?? 'medium');
   let menuStep = $state<MenuStep>('mode');
   let pendingMode = $state<GameMode>('menu');
-  let cards = $state<Card[]>(saved?.cards ?? createCards(difficultyConfig[difficulty].pairs));
+  let cards = $state<Card[]>(saved?.cards ?? createCards(difficultyConfig[saved?.difficulty ?? 'medium'].pairs));
   let selectedCards = $state<Card[]>([]);
   let isChecking = $state(false);
 
@@ -160,6 +168,19 @@
   let theme = $state<Theme>(loadTheme());
   let cardStyle = $state<CardStyle>(loadCardStyle());
   let emojiStyle = $state<EmojiStyle>(loadEmojiStyle());
+
+  // Online multiplayer state. The authoritative snapshot lives on the server;
+  // these values only mirror it for rendering.
+  let onlineStep = $state<OnlineStep>('choose');
+  let onlineChoice = $state<'create' | 'join' | 'queue' | null>(null);
+  let onlineJoinCode = $state('');
+  let onlineRoomCode = $state('');
+  let onlineError = $state('');
+  let onlineState = $state<OnlineState | null>(null);
+  let onlineMoves = $state(0);
+  let onlineBusy = $state(false);
+  let activeMismatch = $state<{ positions: number[]; emojis: string[] } | null>(null);
+  let mismatchToken = 0;
 
   function toggleTheme() {
     theme = theme === 'dark' ? 'light' : 'dark';
@@ -219,6 +240,10 @@
   }
 
   function flipCard(card: Card) {
+    if (isOnline) {
+      void flipOnlineCard(card);
+      return;
+    }
     if (isChecking || card.flipped || card.matched) return;
 
     card.flipped = true;
@@ -340,7 +365,7 @@
     setTimeout(() => flipCard(secondCard), 450);
   }
 
-  function restartGame() {
+  function resetLocalBoard() {
     cards = createCards(difficultyConfig[difficulty].pairs);
     selectedCards = [];
     currentPlayer = 1;
@@ -353,10 +378,198 @@
     clearState();
   }
 
+  function restartGame() {
+    if (isOnline) {
+      backToMenu();
+      return;
+    }
+    resetLocalBoard();
+  }
+
   function backToMenu() {
+    if (isOnline || onlineStep === 'waiting') void leaveOnlineFlow();
     gameMode = 'menu';
     menuStep = 'mode';
-    restartGame();
+    onlineStep = 'choose';
+    onlineChoice = null;
+    onlineError = '';
+    resetLocalBoard();
+  }
+
+  // ── Online multiplayer ────────────────────────────────────────────────────
+  const onlineGame = new OnlineGame(supabase, {
+    onState: (state) => {
+      onlineState = state;
+      onlineRoomCode = state.code;
+      applyOnlineState(state);
+      if (state.status === 'active' && gameMode !== 'online') {
+        gameMode = 'online';
+        onlineStep = 'game';
+        clearState();
+      }
+    },
+    onEvent: (event) => {
+      handleOnlineEvent(event);
+    },
+    onMatchFound: (roomId) => {
+      void onlineGame.enterMatchedRoom(roomId);
+    },
+    onError: (message) => {
+      onlineError = errorMessage(message);
+    },
+  });
+
+  function applyOnlineState(state: OnlineState) {
+    difficulty = state.difficulty;
+    onlineMoves = state.moves;
+    gameOver = state.status === 'finished';
+
+    const overlay = activeMismatch;
+    cards = state.cards.map((c) => {
+      const overlayIndex = overlay?.positions.indexOf(c.position) ?? -1;
+      return {
+        id: c.position,
+        name: overlayIndex >= 0
+          ? (overlay!.emojis[overlayIndex] ?? c.emoji ?? '')
+          : (c.emoji ?? ''),
+        flipped: c.state === 'revealed' || overlayIndex >= 0,
+        matched: c.state === 'matched',
+      };
+    });
+  }
+
+  function handleOnlineEvent(event: GameEvent) {
+    if (event.type !== 'mismatch' && activeMismatch) {
+      activeMismatch = null;
+    }
+
+    if (event.type === 'mismatch') {
+      activeMismatch = {
+        positions: event.data.positions,
+        emojis: event.data.emojis,
+      };
+      const token = ++mismatchToken;
+      setTimeout(() => {
+        if (token === mismatchToken) {
+          activeMismatch = null;
+          if (onlineState) applyOnlineState(onlineState);
+        }
+      }, 900);
+    } else if (onlineState) {
+      applyOnlineState(onlineState);
+    }
+  }
+
+  function errorMessage(message: string): string {
+    const translations: Record<string, string> = {
+      'Not authenticated': 'Bitte melde dich zuerst an.',
+      'Invalid difficulty': 'Ungültige Schwierigkeit.',
+      'Room not found or already full': 'Raum nicht gefunden oder bereits voll.',
+      'You cannot join your own room': 'Du kannst deinem eigenen Raum nicht beitreten.',
+      'Not a member of this room': 'Du bist nicht Mitglied dieses Raums.',
+      'Game is not active': 'Das Spiel ist noch nicht aktiv.',
+      'Not your turn': 'Du bist nicht dran.',
+      'Invalid card position': 'Ungültige Karte.',
+      'Card is already visible': 'Diese Karte ist bereits aufgedeckt.',
+      'Pending card belongs to another player': 'Es wartet noch eine Karte des Gegners.',
+      'Anonyme Anmeldung fehlgeschlagen': 'Anonyme Anmeldung fehlgeschlagen.',
+      'Keine Sitzung verfügbar': 'Keine Sitzung verfügbar.',
+      'Realtime-Verbindung fehlgeschlagen': 'Realtime-Verbindung fehlgeschlagen.',
+      'Zeitüberschreitung bei der Realtime-Verbindung': 'Zeitüberschreitung bei der Realtime-Verbindung.',
+    };
+    return translations[message] ?? message;
+  }
+
+  function openOnlineMenu() {
+    menuStep = 'online';
+    onlineStep = 'choose';
+    onlineError = '';
+  }
+
+  async function startOnlineCreate() {
+    if (onlineBusy) return;
+    onlineBusy = true;
+    onlineError = '';
+    onlineChoice = 'create';
+    try {
+      await onlineGame.createRoom(difficulty);
+      onlineStep = 'waiting';
+    } catch (e) {
+      onlineError = errorMessage(e instanceof Error ? e.message : String(e));
+      onlineChoice = null;
+    } finally {
+      onlineBusy = false;
+    }
+  }
+
+  async function startOnlineJoin() {
+    if (onlineBusy || onlineJoinCode.trim().length !== 6) return;
+    onlineBusy = true;
+    onlineError = '';
+    onlineChoice = 'join';
+    try {
+      const state = await onlineGame.joinRoom(onlineJoinCode);
+      if (state) enterOnlineGame(state);
+    } catch (e) {
+      onlineError = errorMessage(e instanceof Error ? e.message : String(e));
+      onlineChoice = null;
+    } finally {
+      onlineBusy = false;
+    }
+  }
+
+  async function startOnlineQueue() {
+    if (onlineBusy) return;
+    onlineBusy = true;
+    onlineError = '';
+    onlineChoice = 'queue';
+    try {
+      const result = await onlineGame.joinQueue(difficulty);
+      if (result.status === 'matched' && result.state) {
+        enterOnlineGame(result.state);
+      } else {
+        onlineStep = 'waiting';
+      }
+    } catch (e) {
+      onlineError = errorMessage(e instanceof Error ? e.message : String(e));
+      onlineChoice = null;
+    } finally {
+      onlineBusy = false;
+    }
+  }
+
+  function enterOnlineGame(state: OnlineState) {
+    gameMode = 'online';
+    onlineStep = 'game';
+    onlineState = state;
+    applyOnlineState(state);
+    clearState();
+  }
+
+  async function leaveOnlineFlow() {
+    mismatchToken++;
+    activeMismatch = null;
+    await Promise.allSettled([onlineGame.leaveQueue(), onlineGame.leaveRoom()]);
+    onlineState = null;
+    onlineRoomCode = '';
+  }
+
+  async function copyRoomCode() {
+    try {
+      await navigator.clipboard.writeText(onlineRoomCode);
+    } catch {
+      // clipboard may be unavailable — the code stays visible on screen
+    }
+  }
+
+  async function flipOnlineCard(card: Card) {
+    if (!onlineIsMyTurn || card.flipped || card.matched || isChecking) return;
+    isChecking = true;
+    try {
+      await onlineGame.flip(card.id);
+    } finally {
+      isChecking = false;
+    }
   }
 
   let matchedCount = $derived(cards.filter((c) => c.matched).length);
@@ -364,6 +577,34 @@
   let gridCols = $derived(difficultyConfig[difficulty].cols);
   let difficultyLabel = $derived(difficultyConfig[difficulty].label);
   let isComputerTurn = $derived(gameMode === 'single' && currentPlayer === 2 && !gameOver && !isChecking);
+
+  // View-specific values that work for both local and online games.
+  let isOnline = $derived(gameMode === 'online');
+  let onlineViewerSeatNo = $derived(
+    onlineState?.seats.find((s) => s.player_id === onlineState!.viewer_id)?.seat_no ?? 1
+  );
+  let onlineCurrentSeatNo = $derived(
+    onlineState?.seats.find((s) => s.player_id === onlineState!.current_turn)?.seat_no ?? 1
+  );
+  let onlineIsMyTurn = $derived(
+    !!onlineState &&
+      onlineState.status === 'active' &&
+      onlineState.current_turn === onlineState.viewer_id &&
+      !activeMismatch
+  );
+  let seat1Label = $derived(isOnline ? (onlineViewerSeatNo === 1 ? 'Du' : 'Gegner') : player1Label);
+  let seat2Label = $derived(isOnline ? (onlineViewerSeatNo === 2 ? 'Du' : 'Gegner') : player2Label);
+  let seat1Score = $derived(isOnline ? (onlineState?.seats.find((s) => s.seat_no === 1)?.pairs ?? 0) : scores[1]);
+  let seat2Score = $derived(isOnline ? (onlineState?.seats.find((s) => s.seat_no === 2)?.pairs ?? 0) : scores[2]);
+  let activeSeat = $derived(isOnline ? onlineCurrentSeatNo : currentPlayer);
+  let displayMoves = $derived(isOnline ? onlineMoves : moves);
+  let displayWinner = $derived(
+    !isOnline
+      ? winner
+      : onlineState?.winner_id
+        ? (onlineState.winner_id === onlineState.viewer_id ? 'Du' : 'Gegner')
+        : ''
+  );
 
   const confettiEmojis = ['🎉', '🎊', '✨', '⭐', '🌟', '💫', '🏆', '🥳'];
   const confettiColors = ['#6ee7b7', '#34d399', '#60a5fa', '#2563eb', '#fbbf24', '#f59e0b', '#f472b6', '#e879f9'];
@@ -417,6 +658,12 @@
       return () => clearTimeout(timer);
     }
   });
+
+  $effect(() => {
+    return () => {
+      void onlineGame.destroy();
+    };
+  });
 </script>
 
 <div class="app" data-card-style={cardStyle} data-emoji-style={emojiStyle} class:theme-dark={theme === 'dark'} class:theme-light={theme === 'light'}>
@@ -460,6 +707,89 @@
           <h2 class="menu-title">Mehrspieler</h2>
           <p class="menu-desc">Spieler 1 gegen Spieler 2</p>
         </button>
+
+        <button class="menu-card online" onclick={openOnlineMenu} disabled={!isOnlineAvailable}>
+          <div class="menu-icon">🌐</div>
+          <h2 class="menu-title">Online</h2>
+          <p class="menu-desc">{isOnlineAvailable ? 'Gegen Gegner weltweit' : 'Nicht konfiguriert'}</p>
+        </button>
+      </div>
+    {:else if menuStep === 'online'}
+      <div class="difficulty-section">
+        <div class="difficulty-top">
+          <button class="back-btn" onclick={() => menuStep = 'mode'} aria-label="Zurück">
+            <span class="back-arrow">←</span> Zurück
+          </button>
+        </div>
+        <header class="difficulty-header">
+          <h2 class="difficulty-heading">Online spielen</h2>
+          <p class="difficulty-sub">Schwierigkeit wählen und Gegner finden</p>
+        </header>
+
+        {#if onlineStep === 'waiting'}
+          <div class="online-waiting">
+            <div class="waiting-spinner"></div>
+            <p class="waiting-title">
+              {onlineChoice === 'queue' ? 'Suche Gegner...' : 'Warte auf Gegner...'}
+            </p>
+            {#if onlineRoomCode}
+              <p class="waiting-code">Raumcode</p>
+              <div class="online-code-row">
+                <strong class="online-code">{onlineRoomCode}</strong>
+                <button class="copy-code" onclick={copyRoomCode}>Kopieren</button>
+              </div>
+              <p class="waiting-hint">Teile diesen Code mit deinem Gegner.</p>
+            {/if}
+            <button class="menu-btn" onclick={backToMenu}>Abbrechen</button>
+          </div>
+        {:else}
+          <div class="difficulty-cards online-difficulty">
+            {#each Object.entries(difficultyConfig) as [key, cfg] (key)}
+              <button
+                class="difficulty-card {key}"
+                class:selected={difficulty === key}
+                onclick={() => difficulty = key as Difficulty}
+              >
+                <div class="difficulty-card-glow {key}"></div>
+                <div class="difficulty-icon">{cfg.icon}</div>
+                <h3 class="difficulty-title">{cfg.label}</h3>
+                <p class="difficulty-desc">{cfg.desc}</p>
+                <div class="difficulty-bar">
+                  <span class="difficulty-bar-fill {key}"></span>
+                </div>
+              </button>
+            {/each}
+          </div>
+
+          <div class="online-actions">
+            <button class="restart-btn" onclick={startOnlineCreate} disabled={onlineBusy}>
+              Raum erstellen
+            </button>
+            <button class="restart-btn quick" onclick={startOnlineQueue} disabled={onlineBusy}>
+              Schnellspiel
+            </button>
+            <div class="online-join">
+              <input
+                bind:value={onlineJoinCode}
+                oninput={() => onlineJoinCode = onlineJoinCode.toUpperCase()}
+                placeholder="Raumcode"
+                maxlength="6"
+                aria-label="Raumcode"
+              />
+              <button
+                class="menu-btn"
+                onclick={startOnlineJoin}
+                disabled={onlineBusy || onlineJoinCode.trim().length !== 6}
+              >
+                Beitreten
+              </button>
+            </div>
+          </div>
+        {/if}
+
+        {#if onlineError}
+          <p class="online-error">{onlineError}</p>
+        {/if}
       </div>
     {:else}
       <div class="difficulty-section">
@@ -515,24 +845,28 @@
 
       <div class="winner-overlay" onclick={restartGame} onkeydown={(e) => e.key === 'Enter' && restartGame()} role="button" tabindex="0">
         <div class="winner-card">
-          <div class="winner-trophy">{winner === 'Unentschieden' ? '🤝' : '🏆'}</div>
-          <h2 class="winner-title">{winner === 'Unentschieden' ? 'Unentschieden!' : winner}</h2>
-          <p class="winner-subtitle">{winner === 'Unentschieden' ? 'Beide gleich stark!' : 'gewinnt das Spiel!'}</p>
+          <div class="winner-trophy">{displayWinner === 'Unentschieden' ? '🤝' : '🏆'}</div>
+          <h2 class="winner-title">{displayWinner === 'Unentschieden' ? 'Unentschieden!' : displayWinner}</h2>
+          <p class="winner-subtitle">{displayWinner === 'Unentschieden' ? 'Beide gleich stark!' : 'gewinnt das Spiel!'}</p>
           <div class="winner-scores">
             <div class="winner-score-item">
-              <span class="winner-score-num">{scores[1]}</span>
-              <span class="winner-score-label">{player1Label}</span>
+              <span class="winner-score-num">{seat1Score}</span>
+              <span class="winner-score-label">{seat1Label}</span>
             </div>
             <div class="winner-score-divider"></div>
             <div class="winner-score-item">
-              <span class="winner-score-num">{scores[2]}</span>
-              <span class="winner-score-label">{player2Label}</span>
+              <span class="winner-score-num">{seat2Score}</span>
+              <span class="winner-score-label">{seat2Label}</span>
             </div>
           </div>
-          <p class="winner-moves">{moves} Züge gesamt</p>
+          <p class="winner-moves">{displayMoves} Züge gesamt</p>
           <div class="winner-buttons">
-            <button class="winner-restart" onclick={restartGame}>Nochmal spielen</button>
-            <button class="winner-menu" onclick={backToMenu}>Zum Menü</button>
+            <button class="winner-restart" onclick={restartGame}>
+              {isOnline ? 'Zum Menü' : 'Nochmal spielen'}
+            </button>
+            {#if !isOnline}
+              <button class="winner-menu" onclick={backToMenu}>Zum Menü</button>
+            {/if}
           </div>
         </div>
       </div>
@@ -540,31 +874,31 @@
 
     <header class="game-header">
       <h1 class="title">Memory</h1>
-      <p class="subtitle">{gameMode === 'single' ? 'Einzelspieler' : 'Mehrspieler'} · {difficultyLabel}</p>
+      <p class="subtitle">{isOnline ? 'Online' : gameMode === 'single' ? 'Einzelspieler' : 'Mehrspieler'} · {difficultyLabel}</p>
     </header>
 
     <div class="play-area">
       <aside class="sidebar">
         <div class="scoreboard">
-          <div class="player" class:active={currentPlayer === 1 && !gameOver}>
+          <div class="player" class:active={activeSeat === 1 && !gameOver}>
             <div class="player-avatar p1">{gameMode === 'single' ? '👤' : '1'}</div>
             <div class="player-info">
-              <span class="player-label">{player1Label}</span>
-              <span class="player-score">{scores[1]}</span>
+              <span class="player-label">{seat1Label}</span>
+              <span class="player-score">{seat1Score}</span>
             </div>
           </div>
-          <div class="player" class:active={currentPlayer === 2 && !gameOver}>
+          <div class="player" class:active={activeSeat === 2 && !gameOver}>
             <div class="player-avatar p2">{gameMode === 'single' ? '🤖' : '2'}</div>
             <div class="player-info">
-              <span class="player-label">{player2Label}</span>
-              <span class="player-score">{scores[2]}</span>
+              <span class="player-label">{seat2Label}</span>
+              <span class="player-score">{seat2Score}</span>
             </div>
           </div>
         </div>
 
         <div class="stats">
           <div class="stat">
-            <span class="stat-value">{moves}</span>
+            <span class="stat-value">{displayMoves}</span>
             <span class="stat-label">Züge</span>
           </div>
           <div class="stat">
@@ -576,7 +910,7 @@
         <div class="status-box">
           {#if gameOver}
             <span class="game-over">
-              {winner === 'Unentschieden' ? 'Unentschieden!' : winner + ' gewinnt!'}
+              {displayWinner === 'Unentschieden' ? 'Unentschieden!' : displayWinner + ' gewinnt!'}
             </span>
           {:else if isComputerTurn}
             <span class="turn-text">
@@ -585,17 +919,19 @@
             </span>
           {:else}
             <span class="turn-text">
-              <span class="turn-dot p{currentPlayer}"></span>
-              {currentPlayer === 1 ? player1Label : player2Label} ist dran
+              <span class="turn-dot p{activeSeat}"></span>
+              {activeSeat === 1 ? seat1Label : seat2Label} ist dran
             </span>
           {/if}
         </div>
 
-        <button class="restart-btn" onclick={restartGame}>
-          <span>Neues Spiel</span>
-        </button>
+        {#if !isOnline}
+          <button class="restart-btn" onclick={restartGame}>
+            <span>Neues Spiel</span>
+          </button>
+        {/if}
         <button class="menu-btn" onclick={backToMenu}>
-          <span>Zum Menü</span>
+          <span>{isOnline ? 'Spiel verlassen' : 'Zum Menü'}</span>
         </button>
       </aside>
 
@@ -606,7 +942,7 @@
             class:flipped={card.flipped}
             class:matched={card.matched}
             onclick={() => flipCard(card)}
-            disabled={card.matched || (gameMode === 'single' && currentPlayer === 2)}
+            disabled={card.matched || isChecking || (gameMode === 'single' && currentPlayer === 2) || (isOnline && !onlineIsMyTurn)}
             aria-label={card.flipped || card.matched ? card.name : 'Verdeckte Karte'}
           >
             <div class="card-inner">
@@ -929,6 +1265,17 @@
     box-shadow: 0 16px 48px rgba(110, 231, 183, 0.15);
   }
 
+  .menu-card.online:hover {
+    border-color: rgba(129, 140, 248, 0.45);
+    box-shadow: 0 16px 48px rgba(129, 140, 248, 0.16);
+  }
+
+  .menu-card:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+    transform: none;
+  }
+
   .menu-icon {
     font-size: 3.2rem;
     line-height: 1;
@@ -1133,6 +1480,151 @@
     .difficulty-cards {
       grid-template-columns: repeat(2, 1fr);
     }
+  }
+
+  /* ── Online Multiplayer ── */
+  .difficulty-card.selected {
+    border-color: #6ee7b7;
+    box-shadow: 0 0 0 2px rgba(110, 231, 183, 0.28), var(--shadow-card);
+  }
+
+  .online-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    margin-top: 28px;
+  }
+
+  .online-actions .restart-btn {
+    min-width: 150px;
+  }
+
+  .restart-btn.quick {
+    color: var(--text-primary);
+    background: var(--surface-hover);
+    border: 1.5px solid var(--border-hover);
+  }
+
+  .restart-btn.quick:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.15);
+  }
+
+  .restart-btn:disabled,
+  .menu-btn:disabled,
+  .copy-code:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+    transform: none;
+  }
+
+  .online-join {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .online-join input {
+    width: 150px;
+    padding: 12px 16px;
+    font-size: 0.95rem;
+    font-weight: 700;
+    letter-spacing: 3px;
+    text-align: center;
+    text-transform: uppercase;
+    color: var(--text-primary);
+    background: var(--surface);
+    border: 1.5px solid var(--border);
+    border-radius: 12px;
+    outline: none;
+  }
+
+  .online-join input:focus {
+    border-color: #6ee7b7;
+  }
+
+  .online-error {
+    max-width: 520px;
+    margin: 22px 0 0;
+    padding: 10px 16px;
+    border-radius: 10px;
+    color: #fca5a5;
+    background: rgba(239, 68, 68, 0.1);
+    border: 1px solid rgba(239, 68, 68, 0.25);
+    font-size: 0.88rem;
+    text-align: center;
+  }
+
+  .online-waiting {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    padding: 36px 20px;
+    text-align: center;
+  }
+
+  .waiting-spinner {
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    border: 4px solid var(--border);
+    border-top-color: #6ee7b7;
+    animation: spin 0.9s linear infinite;
+  }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+
+  .waiting-title {
+    margin: 0;
+    font-size: 1.15rem;
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+
+  .waiting-code {
+    margin: 6px 0 0;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--text-muted);
+  }
+
+  .online-code-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .online-code {
+    font-size: 2rem;
+    font-weight: 800;
+    letter-spacing: 8px;
+    color: #6ee7b7;
+  }
+
+  .copy-code {
+    padding: 6px 12px;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    background: var(--surface);
+    border: 1.5px solid var(--border);
+    border-radius: 8px;
+    cursor: pointer;
+  }
+
+  .copy-code:hover {
+    background: var(--surface-hover);
+  }
+
+  .waiting-hint {
+    margin: 0 0 6px;
+    font-size: 0.85rem;
+    color: var(--text-muted);
   }
 
   /* ── Game Container ── */

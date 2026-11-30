@@ -1,54 +1,87 @@
-# Svelte + TS + Vite
+# Memory – Online Multiplayer
 
-This template should help get you started developing with Svelte and TypeScript in Vite.
+A Svelte 5 memory card game with local two-player, single-player vs. AI, and
+server-authoritative online multiplayer backed by Supabase.
+
+## Features
+
+- **Single player** against a difficulty-scaled computer opponent
+- **Local multiplayer** (two players on one device)
+- **Online multiplayer** with:
+  - private room codes
+  - quick-match queue
+  - anonymous sign-in (no accounts)
+  - hidden decks and move validation on the server — clients cannot peek or send fake moves
+  - real-time synchronisation through private Realtime channels
+
+## Local development
+
+```bash
+npm install
+cp .env.example .env.local   # then fill in your Supabase values
+npm run dev
+```
+
+`npm run check` runs svelte-check and TypeScript. `npm run build` creates the
+static site in `dist/`.
+
+If the Supabase variables are missing, the game still works locally — only the
+"Online" menu option is disabled.
+
+## Supabase setup
+
+The connected project is `https://ynklipfrocyfarxlbmzk.supabase.co`.
+
+1. Apply the SQL files in [`supabase/migrations/`](supabase/migrations/) in
+   filename order (or with `supabase db push` if you have the CLI installed).
+2. In **Authentication → Providers**, enable **Anonymous Sign-Ins**.
+3. In **Project Settings → API**, copy the **Project URL** and **publishable
+   key** into `.env.local` as `VITE_SUPABASE_URL` and
+   `VITE_SUPABASE_PUBLISHABLE_KEY`.
+4. In **Realtime**, turn **off** "Allow public access" so the private-channel
+   RLS policies are enforced.
+5. For production traffic, enable CAPTCHA / Turnstile for anonymous sign-ins to
+   limit abuse.
+
+### How the backend works
+
+- `public.game_rooms`, `game_seats`, `game_cards`, `game_moves` and
+  `matchmaking_queue` store game state. Every table has RLS enabled.
+- Card faces are in `public.game_card_secrets`, which has RLS enabled and **no
+  policies or client grants**. Only `SECURITY DEFINER` RPCs can read it.
+- Clients call `game_create_room`, `game_join_room`, `game_join_queue`,
+  `game_flip_card`, `game_get_state`, `game_leave_queue` and `game_leave_room`.
+  Each RPC resolves the caller with `auth.uid()` and validates the turn, card
+  state and match result.
+- `game_get_state` returns `emoji: null` for hidden cards, so the deck is never
+  exposed before a server-authorised reveal.
+- Realtime broadcasts on `room:<room_id>` (`card_flipped`, `match`, `mismatch`,
+  `game_started`, `player_left`) and `user:<user_id>` (`match_found`). RLS
+  policies on `realtime.messages` restrict subscriptions to room members and
+  the matching user. Clients call `realtime.setAuth()` before subscribing.
+- Broadcast events trigger a fresh `game_get_state` read. On a mismatch the
+  server hides both cards immediately; the event carries both faces so the
+  client can briefly animate them before hiding.
+
+### Unrelated tables
+
+The project also contains `public.rabbits` and `public.rabbitholes` with RLS
+disabled. They are not used by this game. If they are not intentional test
+tables, enable RLS and add explicit policies for them.
 
 ## Deployment to GitHub Pages
 
-The GitHub Actions workflow builds and deploys the app when changes are pushed to `main`.
-In the repository settings, open **Settings → Pages** and set the source to **GitHub Actions**.
-The Vite base path is derived from the repository name during the deployment build, so the app
-also works locally with `npm run dev`.
+The workflow deploys on pushes to `main`. Set **Settings → Pages → Source** to
+**GitHub Actions**, and add these repository secrets:
 
-## Recommended IDE Setup
+- `VITE_SUPABASE_URL`
+- `VITE_SUPABASE_PUBLISHABLE_KEY`
 
-[VS Code](https://code.visualstudio.com/) + [Svelte](https://marketplace.visualstudio.com/items?itemName=svelte.svelte-vscode).
+They are compiled into the static bundle at build time. The Vite base path is
+derived from the repository name during the Actions build, so `npm run dev`
+still works locally.
 
-## Need an official Svelte framework?
+## IDE
 
-Check out [SvelteKit](https://github.com/sveltejs/kit#readme), which is also powered by Vite. Deploy anywhere with its serverless-first approach and adapt to various platforms, with out of the box support for TypeScript, SCSS, and Less, and easily-added support for mdsvex, GraphQL, PostCSS, Tailwind CSS, and more.
-
-## Technical considerations
-
-**Why use this over SvelteKit?**
-
-- It brings its own routing solution which might not be preferable for some users.
-- It is first and foremost a framework that just happens to use Vite under the hood, not a Vite app.
-
-This template contains as little as possible to get started with Vite + TypeScript + Svelte, while taking into account the developer experience with regards to HMR and intellisense. It demonstrates capabilities on par with the other `create-vite` templates and is a good starting point for beginners dipping their toes into a Vite + Svelte project.
-
-Should you later need the extended capabilities and extensibility provided by SvelteKit, the template has been structured similarly to SvelteKit so that it is easy to migrate.
-
-**Why `global.d.ts` instead of `compilerOptions.types` inside `jsconfig.json` or `tsconfig.json`?**
-
-Setting `compilerOptions.types` shuts out all other types not explicitly listed in the configuration. Using triple-slash references keeps the default TypeScript setting of accepting type information from the entire workspace, while also adding `svelte` and `vite/client` type information.
-
-**Why include `.vscode/extensions.json`?**
-
-Other templates indirectly recommend extensions via the README, but this file allows VS Code to prompt the user to install the recommended extension upon opening the project.
-
-**Why enable `allowJs` in the TS template?**
-
-While `allowJs: false` would indeed prevent the use of `.js` files in the project, it does not prevent the use of JavaScript syntax in `.svelte` files. In addition, it would force `checkJs: false`, bringing the worst of both worlds: not being able to guarantee the entire codebase is TypeScript, and also having worse typechecking for the existing JavaScript. In addition, there are valid use cases in which a mixed codebase may be relevant.
-
-**Why is HMR not preserving my local component state?**
-
-HMR state preservation comes with a number of gotchas! It has been disabled by default in both `svelte-hmr` and `@sveltejs/vite-plugin-svelte` due to its often surprising behavior. You can read the details [here](https://github.com/rixo/svelte-hmr#svelte-hmr).
-
-If you have state that's important to retain within a component, consider creating an external store which would not be replaced by HMR.
-
-```ts
-// store.ts
-// An extremely simple external store
-import { writable } from 'svelte/store'
-export default writable(0)
-```
+[VS Code](https://code.visualstudio.com/) +
+[Svelte extension](https://marketplace.visualstudio.com/items?itemName=svelte.svelte-vscode).
