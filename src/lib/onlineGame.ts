@@ -109,6 +109,10 @@ export class OnlineGame {
   private userChannel: RealtimeChannel | null = null
   private roomChannel: RealtimeChannel | null = null
   private roomId: string | null = null
+  private roomGeneration = 0
+  private refreshSequence = 0
+  private appliedRefreshSequence = 0
+  private latestState: OnlineState | null = null
   private readyPromise: Promise<string> | null = null
 
   userId: string | null = null
@@ -194,11 +198,14 @@ export class OnlineGame {
   }
 
   private async unsubscribeRoom(): Promise<void> {
-    if (this.roomChannel) {
-      await this.client.removeChannel(this.roomChannel)
-      this.roomChannel = null
-    }
+    this.roomGeneration += 1
+    this.refreshSequence = 0
+    this.appliedRefreshSequence = 0
+    this.latestState = null
+    const channel = this.roomChannel
+    this.roomChannel = null
     this.roomId = null
+    if (channel) await this.client.removeChannel(channel)
   }
 
   private async subscribeRoom(roomId: string): Promise<void> {
@@ -228,15 +235,28 @@ export class OnlineGame {
 
   /** Read the authoritative snapshot and publish it to the UI. */
   async refresh(): Promise<OnlineState | null> {
-    if (!this.roomId) return null
+    const roomId = this.roomId
+    if (!roomId) return null
+    const roomGeneration = this.roomGeneration
+    const requestSequence = ++this.refreshSequence
     const { data, error } = await this.client.rpc('game_get_state', {
-      p_room_id: this.roomId,
+      p_room_id: roomId,
     })
+    if (roomGeneration !== this.roomGeneration || roomId !== this.roomId) return null
     if (error) {
       this.cb.onError(error.message)
       return null
     }
     const state = data as unknown as OnlineState
+    if (
+      requestSequence < this.appliedRefreshSequence ||
+      (this.latestState && state.version < this.latestState.version)
+    ) {
+      return this.latestState
+    }
+
+    this.appliedRefreshSequence = requestSequence
+    this.latestState = state
     this.cb.onState(state)
     return state
   }
