@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { isOnlineAvailable, supabase } from './lib/supabase';
   import {
     OnlineGame,
@@ -554,6 +555,30 @@
     onlineState = null;
     onlineRoomCode = '';
   }
+
+  // Restore an anonymous user's authoritative server session after a reload.
+  onMount(() => {
+    if (!isOnlineAvailable) return;
+    void (async () => {
+      try {
+        const session = await onlineGame.restoreSession();
+        if (!session) return;
+        if (session.status === 'room') {
+          menuStep = 'online';
+          onlineRoomCode = session.code;
+          onlineStep = session.roomStatus === 'active' ? 'game' : 'waiting';
+          onlineChoice = 'create';
+        } else if (session.status === 'queued') {
+          menuStep = 'online';
+          onlineStep = 'waiting';
+          onlineChoice = 'queue';
+          onlineRoomCode = '';
+        }
+      } catch (e) {
+        onlineError = errorMessage(e instanceof Error ? e.message : String(e));
+      }
+    })();
+  });
 
   async function copyRoomCode() {
     try {

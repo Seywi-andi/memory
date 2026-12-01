@@ -34,6 +34,16 @@ export type OnlineState = {
   moves: number
 }
 
+export type OnlineSession =
+  | { status: 'menu' }
+  | { status: 'queued'; difficulty: OnlineDifficulty }
+  | {
+      status: 'room'
+      roomId: string
+      code: string
+      roomStatus: 'waiting' | 'active'
+    }
+
 export type GameEvent =
   | { type: 'game_started'; data: { started_by?: string; matched?: boolean } }
   | { type: 'card_flipped'; data: { position: number; emoji: string; player_id: string } }
@@ -141,7 +151,9 @@ export class OnlineGame {
     await this.client.realtime.setAuth(session.access_token)
 
     if (!this.userChannel) {
-      const channel = this.client.channel(`user:${this.userId}`)
+      const channel = this.client.channel(`user:${this.userId}`, {
+        config: { private: true },
+      })
       channel.on('broadcast', { event: 'match_found' }, ({ payload }) => {
         const data = eventData(payload)
         if (typeof data.room_id === 'string') {
@@ -192,7 +204,9 @@ export class OnlineGame {
     if (this.roomId === roomId && this.roomChannel) return
     await this.unsubscribeRoom()
 
-    const channel = this.client.channel(`room:${roomId}`)
+    const channel = this.client.channel(`room:${roomId}`, {
+      config: { private: true },
+    })
     for (const event of GAME_EVENTS) {
       channel.on('broadcast', { event }, ({ payload }) => {
         const data = eventData(payload)
@@ -269,6 +283,44 @@ export class OnlineGame {
     await this.ready()
     await this.subscribeRoom(roomId)
     return this.refresh()
+  }
+
+  /**
+   * Reconnect after a page reload. The server is the only source of truth for
+   * an active room or a queue entry, so nothing is trusted from localStorage.
+   */
+  async restoreSession(): Promise<OnlineSession | null> {
+    const { data: current } = await this.client.auth.getSession()
+    if (!current.session) return { status: 'menu' }
+
+    await this.ready()
+    const { data, error } = await this.client.rpc('game_get_my_session')
+    if (error) {
+      this.cb.onError(error.message)
+      return null
+    }
+    const result = data as {
+      status: string
+      room_id?: string
+      code?: string
+      room_status?: string
+      difficulty?: OnlineDifficulty
+    }
+
+    if (result.status === 'room' && result.room_id) {
+      await this.subscribeRoom(result.room_id)
+      await this.refresh()
+      return {
+        status: 'room',
+        roomId: result.room_id,
+        code: String(result.code ?? ''),
+        roomStatus: result.room_status === 'active' ? 'active' : 'waiting',
+      }
+    }
+    if (result.status === 'queued' && result.difficulty) {
+      return { status: 'queued', difficulty: result.difficulty }
+    }
+    return { status: 'menu' }
   }
 
   async flip(position: number): Promise<void> {

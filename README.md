@@ -64,6 +64,9 @@ The connected project is `https://ynklipfrocyfarxlbmzk.supabase.co`.
 - Broadcast events trigger a fresh `game_get_state` read. On a mismatch the
   server hides both cards immediately; the event carries both faces so the
   client can briefly animate them before hiding.
+- `game_get_my_session` lets a reloaded page reconnect to its current queue
+  entry or active room. The server remains the only source of truth; no game
+  state is restored from `localStorage`.
 
 ### Unrelated tables
 
