@@ -31,12 +31,26 @@
     grid: 'Gitter',
     swirl: 'Spirale',
   };
+  const cardStyleIcons: Record<CardStyle, string> = {
+    classic: '🎴',
+    dots: '🔵',
+    waves: '🌊',
+    stripes: '📏',
+    grid: '▦',
+    swirl: '🌀',
+  };
   const emojiStyleOrder: EmojiStyle[] = ['classic', 'bubble', 'neon', 'soft'];
   const emojiStyleLabels: Record<EmojiStyle, string> = {
     classic: 'Klassisch',
     bubble: 'Blase',
     neon: 'Neon',
     soft: 'Sanft',
+  };
+  const emojiStyleIcons: Record<EmojiStyle, string> = {
+    classic: '✨',
+    bubble: '🫧',
+    neon: '💡',
+    soft: '☁️',
   };
 
   const baseEmojis = [
@@ -50,9 +64,9 @@
     aiForget: number; aiMistake: number; aiMisremember: number;
   }> = {
     easy:   { pairs: 8,  cols: 4, label: 'Leicht',   icon: '🌱', desc: '8 Paare',  aiForget: 0.5,  aiMistake: 0.4,  aiMisremember: 0.25 },
-    medium: { pairs: 12, cols: 6, label: 'Mittel',   icon: '⚡', desc: '12 Paare', aiForget: 0.25, aiMistake: 0.2,  aiMisremember: 0.14 },
-    hard:   { pairs: 18, cols: 6, label: 'Schwer',   icon: '🔥', desc: '18 Paare', aiForget: 0.16, aiMistake: 0.12, aiMisremember: 0.08 },
-    expert: { pairs: 24, cols: 8, label: 'Experte', icon: '💀', desc: '24 Paare', aiForget: 0.09, aiMistake: 0.07, aiMisremember: 0.04 },
+    medium: { pairs: 12, cols: 6, label: 'Mittel',   icon: '⚡', desc: '12 Paare', aiForget: 0.4,  aiMistake: 0.34, aiMisremember: 0.22 },
+    hard:   { pairs: 18, cols: 6, label: 'Schwer',   icon: '🔥', desc: '18 Paare', aiForget: 0.3,  aiMistake: 0.25, aiMisremember: 0.17 },
+    expert: { pairs: 24, cols: 8, label: 'Experte', icon: '💀', desc: '24 Paare', aiForget: 0.22, aiMistake: 0.16, aiMisremember: 0.12 },
   };
 
   function cardPairKey(firstId: number, secondId: number): string {
@@ -772,18 +786,25 @@
 
 <div class="app" data-card-style={cardStyle} data-emoji-style={emojiStyle} class:theme-dark={theme === 'dark'} class:theme-light={theme === 'light'}>
   <div class="toggle-group">
-    <button class="theme-toggle" onclick={toggleTheme} aria-label="Design umschalten" title="Design umschalten">
+    <button
+      class="theme-toggle"
+      class:theme-toggle-light={theme === 'light'}
+      class:theme-toggle-dark={theme === 'dark'}
+      onclick={toggleTheme}
+      aria-label={theme === 'dark' ? 'Helles Design einschalten' : 'Dunkles Design einschalten'}
+      title={theme === 'dark' ? 'Helles Design einschalten' : 'Dunkles Design einschalten'}
+    >
       <span class="theme-icon" class:show-sun={theme === 'dark'}>
         <span class="icon-sun">☀️</span>
         <span class="icon-moon">🌙</span>
       </span>
     </button>
-    <button class="style-toggle" onclick={toggleCardStyle} aria-label="Kartendesign umschalten" title="Kartendesign: {cardStyleLabels[cardStyle]}">
-      <span class="style-toggle-inner">🎴</span>
+    <button class="style-toggle" class:style-toggle-changed={cardStyle !== 'classic'} onclick={toggleCardStyle} aria-label="Kartendesign umschalten" title="Kartendesign: {cardStyleLabels[cardStyle]}">
+      <span class="style-toggle-inner">{cardStyleIcons[cardStyle]}</span>
       <span class="style-toggle-label">{cardStyleLabels[cardStyle]}</span>
     </button>
-    <button class="style-toggle" onclick={toggleEmojiStyle} aria-label="Emoji-Stil umschalten" title="Emoji-Stil: {emojiStyleLabels[emojiStyle]}">
-      <span class="style-toggle-inner">✨</span>
+    <button class="style-toggle" class:style-toggle-changed={emojiStyle !== 'classic'} onclick={toggleEmojiStyle} aria-label="Emoji-Stil umschalten" title="Emoji-Stil: {emojiStyleLabels[emojiStyle]}">
+      <span class="style-toggle-inner">{emojiStyleIcons[emojiStyle]}</span>
       <span class="style-toggle-label">{emojiStyleLabels[emojiStyle]}</span>
     </button>
   </div>
@@ -1215,6 +1236,11 @@
     box-shadow: 0 4px 16px rgba(96, 165, 250, 0.12);
   }
 
+  .style-toggle.style-toggle-changed {
+    border-color: var(--card-front-border);
+    box-shadow: 0 3px 12px var(--card-glow);
+  }
+
   .style-toggle-inner {
     font-size: 1.1rem;
     line-height: 1;
@@ -1247,6 +1273,18 @@
     align-items: center;
     justify-content: center;
     transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  .theme-toggle.theme-toggle-dark {
+    background: linear-gradient(145deg, rgba(30, 34, 58, 0.96), rgba(15, 16, 25, 0.96));
+    border-color: rgba(110, 231, 183, 0.32);
+    box-shadow: 0 3px 14px rgba(0, 0, 0, 0.2);
+  }
+
+  .theme-toggle.theme-toggle-light {
+    background: linear-gradient(145deg, #ffffff, #dce8f8);
+    border-color: rgba(37, 99, 235, 0.3);
+    box-shadow: 0 3px 14px rgba(37, 99, 235, 0.16);
   }
 
   .theme-toggle:hover {
