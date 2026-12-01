@@ -50,10 +50,14 @@
     aiForget: number; aiMistake: number; aiMisremember: number;
   }> = {
     easy:   { pairs: 8,  cols: 4, label: 'Leicht',   icon: '🌱', desc: '8 Paare',  aiForget: 0.5,  aiMistake: 0.4,  aiMisremember: 0.25 },
-    medium: { pairs: 12, cols: 6, label: 'Mittel',   icon: '⚡', desc: '12 Paare', aiForget: 0.35, aiMistake: 0.3,  aiMisremember: 0.2  },
-    hard:   { pairs: 18, cols: 6, label: 'Schwer',   icon: '🔥', desc: '18 Paare', aiForget: 0.25, aiMistake: 0.2,  aiMisremember: 0.15 },
-    expert: { pairs: 24, cols: 8, label: 'Experte', icon: '💀', desc: '24 Paare', aiForget: 0.15, aiMistake: 0.1,  aiMisremember: 0.1  },
+    medium: { pairs: 12, cols: 6, label: 'Mittel',   icon: '⚡', desc: '12 Paare', aiForget: 0.25, aiMistake: 0.2,  aiMisremember: 0.14 },
+    hard:   { pairs: 18, cols: 6, label: 'Schwer',   icon: '🔥', desc: '18 Paare', aiForget: 0.16, aiMistake: 0.12, aiMisremember: 0.08 },
+    expert: { pairs: 24, cols: 8, label: 'Experte', icon: '💀', desc: '24 Paare', aiForget: 0.09, aiMistake: 0.07, aiMisremember: 0.04 },
   };
+
+  function cardPairKey(firstId: number, secondId: number): string {
+    return firstId < secondId ? `${firstId}:${secondId}` : `${secondId}:${firstId}`;
+  }
 
   function createCards(pairCount: number = 12): Card[] {
     const selected = baseEmojis.slice(0, pairCount);
@@ -78,6 +82,7 @@
     winner: string;
     moves: number;
     aiMemory: [number, string][];
+    aiFailedPairs?: string[];
   };
 
   function loadState(): SavedState | null {
@@ -104,6 +109,7 @@
       winner,
       moves,
       aiMemory: Array.from(aiMemory.entries()),
+      aiFailedPairs: Array.from(aiFailedPairs),
     };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -216,6 +222,7 @@
   let aiMemory = $state<Map<number, string>>(
     saved ? new Map(saved.aiMemory) : new Map()
   );
+  let aiFailedPairs = $state<Set<string>>(new Set(saved?.aiFailedPairs ?? []));
 
   let player1Label = $derived(gameMode === 'single' ? 'Du' : 'Spieler 1');
   let player2Label = $derived(gameMode === 'single' ? 'Computer' : 'Spieler 2');
@@ -254,14 +261,16 @@
     if (gameMode === 'single') {
       const roll = Math.random();
       if (roll < aiForgetChance) {
-        // forget it entirely
+        aiMemory.delete(card.id);
       } else if (roll < aiForgetChance + aiMisrememberChance) {
-        aiMemory.set(card.id, cards[Math.floor(Math.random() * cards.length)].name);
-        aiMemory = new Map(aiMemory);
+        const alternatives = Array.from(new Set(cards.map((c) => c.name)))
+          .filter((name) => name !== card.name);
+        const wrongName = alternatives[Math.floor(Math.random() * alternatives.length)];
+        aiMemory.set(card.id, wrongName ?? card.name);
       } else {
         aiMemory.set(card.id, card.name);
-        aiMemory = new Map(aiMemory);
       }
+      aiMemory = new Map(aiMemory);
     }
 
     if (selectedCards.length === 2) {
@@ -287,6 +296,12 @@
           setTimeout(() => computerTurn(), 500);
         }
       } else {
+        if (gameMode === 'single') {
+          aiFailedPairs = new Set([
+            ...aiFailedPairs,
+            cardPairKey(selectedCards[0].id, selectedCards[1].id),
+          ]);
+        }
         setTimeout(() => {
           selectedCards.forEach((c) => (c.flipped = false));
           selectedCards = [];
@@ -323,18 +338,24 @@
       knownByEmoji.get(emoji)!.push(c);
     }
 
-    // Find a guaranteed pair from memory
+    // Find a remembered pair that has not already been proven wrong.
     let knownPair: [Card, Card] | null = null;
     for (const group of knownByEmoji.values()) {
-      if (group.length >= 2) {
-        knownPair = [group[0], group[1]];
-        break;
+      for (let first = 0; first < group.length && !knownPair; first++) {
+        for (let second = first + 1; second < group.length; second++) {
+          if (!aiFailedPairs.has(cardPairKey(group[first].id, group[second].id))) {
+            knownPair = [group[first], group[second]];
+            break;
+          }
+        }
       }
     }
 
     // Sometimes the AI ignores a known pair and plays randomly (makes a mistake)
+    let deliberatelyMissedPair = false;
     if (knownPair && Math.random() < aiMistakeChance) {
       knownPair = null;
+      deliberatelyMissedPair = true;
     }
 
     if (knownPair) {
@@ -354,14 +375,23 @@
     // After learning the first card, check if we now know its match
     const firstEmoji = aiMemory.get(firstCard.id);
     const remaining = cards.filter((c) => !c.matched && !c.flipped && c.id !== firstCard.id);
+    if (remaining.length === 0) return;
     const knownMatch = firstEmoji
       ? remaining.find((c) => aiMemory.get(c.id) === firstEmoji)
       : undefined;
-    // Sometimes ignore a known match after first flip too
-    const useKnownMatch = knownMatch && Math.random() >= aiMistakeChance;
+    const availableSecondCards = remaining.filter(
+      (c) => !aiFailedPairs.has(cardPairKey(firstCard.id, c.id))
+    );
+    const secondOptions = availableSecondCards.length > 0 ? availableSecondCards : remaining;
+    const useKnownMatch =
+      knownMatch && !deliberatelyMissedPair && Math.random() >= aiMistakeChance;
+    const mistakeOptions = knownMatch
+      ? secondOptions.filter((c) => c.id !== knownMatch.id)
+      : secondOptions;
+    const randomOptions = mistakeOptions.length > 0 ? mistakeOptions : secondOptions;
     const secondCard = useKnownMatch
-      ? knownMatch!
-      : remaining[Math.floor(Math.random() * remaining.length)];
+      ? knownMatch
+      : randomOptions[Math.floor(Math.random() * randomOptions.length)];
 
     setTimeout(() => flipCard(secondCard), 450);
   }
@@ -376,6 +406,7 @@
     winner = '';
     moves = 0;
     aiMemory = new Map();
+    aiFailedPairs = new Set();
     clearState();
   }
 
