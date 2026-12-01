@@ -25,8 +25,10 @@ npm run dev
 `npm run check` runs svelte-check and TypeScript. `npm run build` creates the
 static site in `dist/`.
 
-If the Supabase variables are missing, the game still works locally — only the
-"Online" menu option is disabled.
+The Supabase URL and publishable key are public values and are included as
+defaults in `src/lib/supabase.ts`, so online mode works in local and production
+builds out of the box. To point the app at a different project, override them
+with `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` in `.env.local`.
 
 ## Supabase setup
 
@@ -72,7 +74,9 @@ tables, enable RLS and add explicit policies for them.
 ## Deployment to GitHub Pages
 
 The workflow deploys on pushes to `main`. Set **Settings → Pages → Source** to
-**GitHub Actions**, and add these repository secrets:
+**GitHub Actions**. The public Supabase URL and publishable key are compiled
+into the bundle from `src/lib/supabase.ts`, so no repository secrets are
+required. If you want to override them in CI, add these repository secrets:
 
 - `VITE_SUPABASE_URL`
 - `VITE_SUPABASE_PUBLISHABLE_KEY`

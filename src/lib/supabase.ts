@@ -1,23 +1,22 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 
-const url = import.meta.env.VITE_SUPABASE_URL
-const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
+/**
+ * The URL and publishable key are public values, so they are safe to compile
+ * into the static bundle. Environment variables still take precedence, e.g.
+ * when deploying against a different Supabase project.
+ */
+const url =
+  import.meta.env.VITE_SUPABASE_URL || 'https://ynklipfrocyfarxlbmzk.supabase.co'
+const publishableKey =
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  'sb_publishable_V7TsxtsJOUQDIghjNgGJ4g_WqOZy7Uf'
 
-/** Online mode is only shown when both build-time values are present. */
 export const isOnlineAvailable = Boolean(url && publishableKey)
 
-/**
- * Placeholder values keep module import safe when the app is built without
- * Supabase configuration (e.g. a plain local-only build).
- */
-export const supabase: SupabaseClient = createClient(
-  url ?? 'http://localhost:54321',
-  publishableKey ?? 'local-build-placeholder-key',
-  {
-    auth: {
-      persistSession: true,
-      autoRefreshToken: true,
-      detectSessionInUrl: false,
-    },
+export const supabase: SupabaseClient = createClient(url, publishableKey, {
+  auth: {
+    persistSession: true,
+    autoRefreshToken: true,
+    detectSessionInUrl: false,
   },
-)
+})
