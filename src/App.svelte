@@ -647,7 +647,7 @@
     }
   }
 
-  let matchedCount = $derived(cards.filter((c) => c.matched).length);
+  let matchedCount = $derived(Math.floor(cards.filter((c) => c.matched).length / 2));
   let totalPairs = $derived(difficultyConfig[difficulty].pairs);
   let gridCols = $derived(difficultyConfig[difficulty].cols);
   let difficultyLabel = $derived(difficultyConfig[difficulty].label);
@@ -1237,8 +1237,13 @@
   }
 
   .style-toggle.style-toggle-changed {
-    border-color: var(--card-front-border);
+    background: linear-gradient(135deg, rgba(52, 211, 153, 0.24), rgba(96, 165, 250, 0.2));
+    border-color: rgba(52, 211, 153, 0.7);
     box-shadow: 0 3px 12px var(--card-glow);
+  }
+
+  .style-toggle.style-toggle-changed:hover {
+    border-color: rgba(52, 211, 153, 0.85);
   }
 
   .style-toggle-inner {
