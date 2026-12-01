@@ -403,8 +403,9 @@
       onlineState = state;
       onlineRoomCode = state.code;
       applyOnlineState(state);
-      if (state.status === 'active' && gameMode !== 'online') {
+      if (state.status === 'active' && (gameMode !== 'online' || onlineStep !== 'game')) {
         gameMode = 'online';
+        menuStep = 'online';
         onlineStep = 'game';
         clearState();
       }
@@ -413,7 +414,9 @@
       handleOnlineEvent(event);
     },
     onMatchFound: (roomId) => {
-      void onlineGame.enterMatchedRoom(roomId);
+      void onlineGame.enterMatchedRoom(roomId).catch((error: unknown) => {
+        onlineError = errorMessage(error instanceof Error ? error.message : String(error));
+      });
     },
     onError: (message) => {
       onlineError = errorMessage(message);
@@ -473,6 +476,7 @@
       'Invalid card position': 'Ungültige Karte.',
       'Card is already visible': 'Diese Karte ist bereits aufgedeckt.',
       'Pending card belongs to another player': 'Es wartet noch eine Karte des Gegners.',
+      'Cards are being shown': 'Die Karten werden noch kurz angezeigt.',
       'Anonymous sign-ins are disabled': 'Anonyme Anmeldungen sind im Supabase-Dashboard deaktiviert. Bitte unter Authentication → Providers → Anonymous Sign-Ins aktivieren.',
       'Anonyme Anmeldung fehlgeschlagen': 'Anonyme Anmeldung fehlgeschlagen.',
       'Keine Sitzung verfügbar': 'Keine Sitzung verfügbar.',
@@ -616,6 +620,7 @@
     !!onlineState &&
       onlineState.status === 'active' &&
       onlineState.current_turn === onlineState.viewer_id &&
+      !onlineState.mismatch_until &&
       !activeMismatch
   );
   let seat1Label = $derived(isOnline ? (onlineViewerSeatNo === 1 ? 'Du' : 'Gegner') : player1Label);
@@ -683,6 +688,48 @@
       const timer = setTimeout(() => computerTurn(), 600);
       return () => clearTimeout(timer);
     }
+  });
+
+  $effect(() => {
+    if (menuStep !== 'online' || onlineStep !== 'waiting') return;
+
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const checkSession = async () => {
+      try {
+        await onlineGame.restoreSession();
+      } catch (error) {
+        onlineError = errorMessage(error instanceof Error ? error.message : String(error));
+      }
+      if (active) timer = setTimeout(() => void checkSession(), 2000);
+    };
+
+    timer = setTimeout(() => void checkSession(), 2000);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  });
+
+  $effect(() => {
+    if (menuStep !== 'online' || onlineStep !== 'game' || onlineState?.status !== 'active') return;
+
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const refreshGame = async () => {
+      try {
+        await onlineGame.refresh();
+      } catch (error) {
+        onlineError = errorMessage(error instanceof Error ? error.message : String(error));
+      }
+      if (active) timer = setTimeout(() => void refreshGame(), 1000);
+    };
+
+    timer = setTimeout(() => void refreshGame(), 1000);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   });
 
   $effect(() => {
@@ -938,6 +985,8 @@
             <span class="game-over">
               {displayWinner === 'Unentschieden' ? 'Unentschieden!' : displayWinner + ' gewinnt!'}
             </span>
+          {:else if isOnline && onlineState?.mismatch_until}
+            <span class="turn-text">Die Karten werden kurz angezeigt...</span>
           {:else if isComputerTurn}
             <span class="turn-text">
               <span class="turn-dot p2"></span>

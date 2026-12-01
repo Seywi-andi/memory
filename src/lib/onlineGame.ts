@@ -26,6 +26,7 @@ export type OnlineState = {
   cols: number
   current_turn: string
   pending_position: number | null
+  mismatch_until: string | null
   winner_id: string | null
   viewer_id: string
   seats: OnlineSeat[]
