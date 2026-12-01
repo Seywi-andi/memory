@@ -472,6 +472,7 @@
       'Invalid card position': 'Ungültige Karte.',
       'Card is already visible': 'Diese Karte ist bereits aufgedeckt.',
       'Pending card belongs to another player': 'Es wartet noch eine Karte des Gegners.',
+      'Anonymous sign-ins are disabled': 'Anonyme Anmeldungen sind im Supabase-Dashboard deaktiviert. Bitte unter Authentication → Providers → Anonymous Sign-Ins aktivieren.',
       'Anonyme Anmeldung fehlgeschlagen': 'Anonyme Anmeldung fehlgeschlagen.',
       'Keine Sitzung verfügbar': 'Keine Sitzung verfügbar.',
       'Realtime-Verbindung fehlgeschlagen': 'Realtime-Verbindung fehlgeschlagen.',
